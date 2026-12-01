@@ -1,169 +1,298 @@
-import pygame 
-import neat 
+"""Train or replay an autonomous Flappy Bird AI using NEAT."""
+from __future__ import annotations
+
+import argparse
 import os
-from utils import settings as cfg
-from utils import assets as asset
+import pickle
+import sys
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+import neat
+import pygame
+
+from objects.base import Base
 from objects.bird import Bird
 from objects.pipe import Pipe
-from objects.base import Base
-import pickle
+from utils import assets as asset
+from utils import settings as cfg
 
 GEN = 0
 WINNER_GENOME = None
+TARGET_SCORE = 30
+DRAW_SENSORS = True
 
-def eval_genomes(genomes, config):
-    """
-    - genome: is the bird's DNA, it determines => nodes and weights, and the connections
-    - nets: neural networks created from genomes
 
-    ==> this are the steps:
-    - Create a neural network for each genome
-    - Create a bird for each network
-    - run the game loop => let them play
-    - assign grades (fitness)
-        - bird stays alive for each frame (second)? ==> + 0.1
-        - bird passes pipe? ==> + 5
-        - bird hits pipe? ==> -1 and remove it
-    - when all birds are dead, function ends. neat looks at the fitness scores, kills the bad birds, breeds the good ones, and calls eval_genomes for next gen
-    """
-    global GEN, WINNER_GENOME
-    GEN += 1
-    
-    # 1. create lists to hold the neural networks(nets), genomes(ge), and birds
-    nets = []
-    ge = []
-    birds = []
-
-    # 2. for each genome, create a neural network and a bird
-    for _, g in genomes:
-        net = neat.nn.FeedForwardNetwork.create(g, config)
-        nets.append(net)
-        birds.append(Bird(230, 350))
-        g.fitness = 0
-        ge.append(g)
-
-    base = Base(730)
-    pipes = [Pipe(600)]
-    win = pygame.display.set_mode((cfg.WIN_WIDTH, cfg.WIN_HEIGHT))
-    clock = pygame.time.Clock()
-    score = 0
-
-    run = True
-    while run and len(birds) > 0:
-        clock.tick(cfg.FPS)
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                run = False
-                pygame.quit()
-                quit()
-        
-        # 3. determine which pipe to look at (0, 1) 
-        pipe_index = 0
-        if len(birds) > 0:
-            if len(pipes) > 1 and birds[0].x > pipes[0].x + pipes[0].PIPE_TOP.get_width():
-                pipe_index = 1
-        
-        # 4. move birds and ai decisions
-        for x, bird in enumerate(birds):
-            bird.move()
-            ge[x].fitness += 0.1  # each frame alive +0.1 fitness
-
-            # Activate the Neural Network
-            # Inputs: Bird Y, Distance to Top Pipe, Distance to Bottom Pipe
-            output = nets[x].activate((bird.y, abs(bird.y - pipes[pipe_index].height), abs(bird.y - pipes[pipe_index].bottom)))
-
-            # Decision: jump or not
-            if output[0] > 0.5:
-                bird.jump()
-        
-        base.move()
-
-        # 5. pipe management
-        add_pipe = False
-        rem = []
-        for pipe in pipes:
-            pipe.move()
-            for x, bird in enumerate(birds):
-                if pipe.collide(bird):
-                    ge[x].fitness -= 1  # hit pipe -1 fitness
-                    birds.pop(x)
-                    nets.pop(x)
-                    ge.pop(x)
-                if not pipe.passed and pipe.x < bird.x:
-                    pipe.passed = True
-                    add_pipe = True
-            
-            if pipe.x + pipe.PIPE_TOP.get_width() < 0:
-                rem.append(pipe)
-        
-        if add_pipe:
-            score += 1
-            for g in ge:
-                 g.fitness += 5  # passed pipe +5 fitness
-            pipes.append(Pipe(600))
-        
-            # Stop when score reaches 30
-            if score >= 30:
-                print(f"Score of 30 reached! Stopping training.")
-                WINNER_GENOME = max(ge, key=lambda g: g.fitness)
-                run = False
-                break
-        
-        for r in rem:
-            pipes.remove(r)
-        
-        # 6. check for bird hitting the ground
-        for x, bird in enumerate(birds):
-            if bird.y + bird.img.get_height() >= 730 or bird.y < 0:
-                birds.pop(x)
-                nets.pop(x)
-                ge.pop(x)
-
-        # 7. draw everything
-        draw_window(win, birds, pipes, base, score, GEN)
-    if WINNER_GENOME is not None:
-        raise StopIteration
-
-def draw_window(win, birds, pipes, base, score, gen):
+def draw_window(
+    win: pygame.Surface,
+    birds: List[Bird],
+    pipes: List[Pipe],
+    base: Base,
+    score: int,
+    gen: int,
+    pipe_index: int = 0,
+    best_fitness: float = 0.0,
+) -> None:
+    """Render game world, optional NEAT sensor rays, and live telemetry HUD."""
     win.blit(asset.BG_IMG, (0, 0))
-    for pip in pipes:
-        pip.draw(win)
-    text = cfg.STATE_FONT.render("Score: " + str(score), 1, (255,255,255))
-    win.blit(text, (cfg.WIN_WIDTH - 10 - text.get_width(), 10))
-
-    text = cfg.STATE_FONT.render("Gen: " + str(gen), 1, (255,255,255))
-    win.blit(text, (10, 10))
+    for pipe in pipes:
+        pipe.draw(win)
 
     base.draw(win)
+
+    # Visualize the 3 neural network input distances for the leading bird
+    if DRAW_SENSORS and birds and pipes:
+        lead = birds[0]
+        target = pipes[pipe_index]
+        bird_center = (
+            int(lead.x + lead.img.get_width() / 2),
+            int(lead.y + lead.img.get_height() / 2),
+        )
+        pipe_x = int(target.x + target.PIPE_TOP.get_width() / 2)
+        pygame.draw.line(win, (168, 192, 232), bird_center, (pipe_x, int(target.height)), 2)
+        pygame.draw.line(win, (197, 168, 128), bird_center, (pipe_x, int(target.bottom)), 2)
+
     for bird in birds:
         bird.draw(win)
 
+    score_text = cfg.STATE_FONT.render(f"Score: {score}", True, (255, 255, 255))
+    win.blit(score_text, (cfg.WIN_WIDTH - 14 - score_text.get_width(), 12))
+
+    gen_text = cfg.STATE_FONT.render(f"Gen: {gen}", True, (255, 255, 255))
+    win.blit(gen_text, (14, 12))
+
+    alive_text = cfg.HUD_FONT.render(
+        f"Alive: {len(birds)}  |  Fitness: {best_fitness:.1f}", True, (240, 240, 240)
+    )
+    win.blit(alive_text, (14, 62))
+
     pygame.display.update()
 
-def run(config_path):
-    global WINNER_GENOME
-    config = neat.config.Config(neat.DefaultGenome, neat.DefaultReproduction, neat.DefaultSpeciesSet, neat.DefaultStagnation, config_path)
 
-    p = neat.Population(config)
-    stats = neat.StatisticsReporter()
-    p.add_reporter(stats)
+def eval_genomes(genomes: List[Tuple[int, neat.DefaultGenome]], config: neat.Config) -> None:
+    """Evaluate one generation of NEAT genomes inside the Flappy Bird loop."""
+    global GEN, WINNER_GENOME
+    GEN += 1
 
-    # run for 50 generations
+    nets: List[neat.nn.FeedForwardNetwork] = []
+    ge: List[neat.DefaultGenome] = []
+    birds: List[Bird] = []
+
+    for _, genome in genomes:
+        nets.append(neat.nn.FeedForwardNetwork.create(genome, config))
+        birds.append(Bird(230, 350))
+        genome.fitness = 0.0
+        ge.append(genome)
+
+    base = Base(cfg.FLOOR_Y)
+    pipes = [Pipe(600)]
+    win = pygame.display.set_mode((cfg.WIN_WIDTH, cfg.WIN_HEIGHT))
+    pygame.display.set_caption("Flappy Bird AI — NEAT Evolution")
+    clock = pygame.time.Clock()
+    score = 0
+
+    running = True
+    while running and birds:
+        clock.tick(cfg.FPS)
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit(0)
+
+        # Select the closest upcoming pipe
+        pipe_index = 0
+        if len(pipes) > 1 and birds[0].x > pipes[0].x + pipes[0].PIPE_TOP.get_width():
+            pipe_index = 1
+
+        # Move birds and run feedforward inference
+        for idx, bird in enumerate(birds):
+            bird.move()
+            ge[idx].fitness += 0.1
+            inputs = (
+                bird.y,
+                abs(bird.y - pipes[pipe_index].height),
+                abs(bird.y - pipes[pipe_index].bottom),
+            )
+            output = nets[idx].activate(inputs)
+            if output[0] > 0.5:
+                bird.jump()
+
+        base.move()
+
+        # Pipe movement and collision detection (reverse iteration avoids index skip bug)
+        add_pipe = False
+        rem: List[Pipe] = []
+        for pipe in pipes:
+            pipe.move()
+            for idx in range(len(birds) - 1, -1, -1):
+                bird = birds[idx]
+                if pipe.collide(bird):
+                    ge[idx].fitness -= 1.0
+                    birds.pop(idx)
+                    nets.pop(idx)
+                    ge.pop(idx)
+                elif not pipe.passed and pipe.x < bird.x:
+                    pipe.passed = True
+                    add_pipe = True
+
+            if pipe.x + pipe.PIPE_TOP.get_width() < 0:
+                rem.append(pipe)
+
+        if add_pipe:
+            score += 1
+            for genome in ge:
+                genome.fitness += 5.0
+            pipes.append(Pipe(600))
+
+            if score >= TARGET_SCORE and ge:
+                print(f"Target score ({TARGET_SCORE}) reached in generation {GEN}!")
+                WINNER_GENOME = max(ge, key=lambda g: g.fitness)
+                running = False
+                break
+
+        for r in rem:
+            pipes.remove(r)
+
+        # Remove birds that hit the ground or fly above the ceiling (reverse iteration)
+        for idx in range(len(birds) - 1, -1, -1):
+            bird = birds[idx]
+            if bird.y + bird.img.get_height() >= cfg.FLOOR_Y or bird.y < 0:
+                birds.pop(idx)
+                nets.pop(idx)
+                ge.pop(idx)
+
+        best_fit = max((g.fitness for g in ge), default=0.0)
+        draw_window(win, birds, pipes, base, score, GEN, pipe_index, best_fit)
+
+    if WINNER_GENOME is not None:
+        raise StopIteration
+
+
+def play_best(model_path: Path) -> None:
+    """Load a saved champion genome from disk and watch it play."""
+    if not model_path.exists():
+        raise FileNotFoundError(f"Saved model not found: {model_path}")
+
+    with model_path.open("rb") as f:
+        winner, config = pickle.load(f)
+
+    net = neat.nn.FeedForwardNetwork.create(winner, config)
+    bird = Bird(230, 350)
+    base = Base(cfg.FLOOR_Y)
+    pipes = [Pipe(600)]
+    win = pygame.display.set_mode((cfg.WIN_WIDTH, cfg.WIN_HEIGHT))
+    pygame.display.set_caption("Flappy Bird AI — Saved Champion")
+    clock = pygame.time.Clock()
+    score = 0
+
+    running = True
+    while running:
+        clock.tick(cfg.FPS)
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+
+        pipe_index = 1 if len(pipes) > 1 and bird.x > pipes[0].x + pipes[0].PIPE_TOP.get_width() else 0
+        bird.move()
+        output = net.activate(
+            (bird.y, abs(bird.y - pipes[pipe_index].height), abs(bird.y - pipes[pipe_index].bottom))
+        )
+        if output[0] > 0.5:
+            bird.jump()
+
+        base.move()
+        add_pipe = False
+        rem: List[Pipe] = []
+        for pipe in pipes:
+            pipe.move()
+            if pipe.collide(bird):
+                running = False
+            if not pipe.passed and pipe.x < bird.x:
+                pipe.passed = True
+                add_pipe = True
+            if pipe.x + pipe.PIPE_TOP.get_width() < 0:
+                rem.append(pipe)
+
+        if add_pipe:
+            score += 1
+            pipes.append(Pipe(600))
+        for r in rem:
+            pipes.remove(r)
+
+        if bird.y + bird.img.get_height() >= cfg.FLOOR_Y or bird.y < 0:
+            running = False
+
+        draw_window(win, [bird], pipes, base, score, gen=0, pipe_index=pipe_index, best_fitness=score * 5.0)
+
+    print(f"Replay finished with score: {score}")
+    pygame.quit()
+
+
+def run(
+    config_path: str,
+    generations: int = 50,
+    target_score: int = 30,
+    model_out: str = "best_bird.pkl",
+) -> Optional[neat.DefaultGenome]:
+    """Run NEAT neuroevolution and persist the winning genome."""
+    global WINNER_GENOME, TARGET_SCORE
+    WINNER_GENOME = None
+    TARGET_SCORE = target_score
+
+    config = neat.config.Config(
+        neat.DefaultGenome,
+        neat.DefaultReproduction,
+        neat.DefaultSpeciesSet,
+        neat.DefaultStagnation,
+        config_path,
+    )
+
+    population = neat.Population(config)
+    population.add_reporter(neat.StdOutReporter(True))
+    population.add_reporter(neat.StatisticsReporter())
+
     try:
-        winner = p.run(eval_genomes, 50)
+        winner = population.run(eval_genomes, generations)
     except StopIteration:
         winner = WINNER_GENOME
-        print("Training stopped early - goal reached!")
-    
-    # Save the best bird
-    if winner:
-        with open("best_bird.pkl", "wb") as f:
+        print("Training stopped early — target score reached!")
+
+    if winner is not None:
+        with open(model_out, "wb") as f:
             pickle.dump((winner, config), f)
-        print("Best bird saved to best_bird.pkl")
-    
+        print(f"Best bird saved to {model_out}")
+
     return winner
 
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train or replay a NEAT Flappy Bird AI agent.")
+    parser.add_argument(
+        "--config",
+        default=str(Path(__file__).resolve().parent / "utils" / "config-feedforward.txt"),
+        help="Path to NEAT configuration file.",
+    )
+    parser.add_argument("--generations", type=int, default=50, help="Maximum generations to evolve.")
+    parser.add_argument("--target-score", type=int, default=30, help="Early-stop pipe score threshold.")
+    parser.add_argument("--model", default="best_bird.pkl", help="Checkpoint file path for winning genome.")
+    parser.add_argument("--play-best", action="store_true", help="Replay the saved best genome.")
+    parser.add_argument("--no-sensors", action="store_true", help="Hide neural network sensor lines.")
+    parser.add_argument("--headless", action="store_true", help="Run with SDL dummy video driver.")
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    local_dir = os.path.dirname(__file__)
-    config_path = os.path.join(local_dir, "utils", "config-feedforward.txt")
-    run(config_path)
+    args = parse_args()
+    if args.headless:
+        os.environ["SDL_VIDEODRIVER"] = "dummy"
+    DRAW_SENSORS = not args.no_sensors
+
+    if args.play_best:
+        play_best(Path(args.model))
+    else:
+        run(
+            config_path=args.config,
+            generations=args.generations,
+            target_score=args.target_score,
+            model_out=args.model,
+        )

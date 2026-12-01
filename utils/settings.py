@@ -1,20 +1,21 @@
-"""
-Managing game settings and constants.
-"""
+"""Managing game settings and constants."""
 from pygame import font
-# Window settings
-WIN_HEIGHT = 600
-WIN_WIDTH = 400
+
+# Window settings (sized to display scaled background + ground at FLOOR_Y)
+WIN_WIDTH = 500
+WIN_HEIGHT = 800
+FLOOR_Y = 730
 
 # Gameplay variables
-FPS = 30 # frame per second
-MAX_ROTATION = 25 # How much the bird will tilt
-ROT_VEL = 20 # How much we will rotate the bird for each frame
-ANIMATION_TIME = 5 # Change from image to image after each 5 frame
+FPS = 30            # frames per second
+MAX_ROTATION = 25   # maximum upward bird tilt (degrees)
+ROT_VEL = 20        # downward rotation step per frame
+ANIMATION_TIME = 5  # wing animation frame cadence
 
 # Pipe settings
-GAP = 200 # the distance between top and button of the pipe (difficulty)
-VEL = 5  # how fast the pipe move to the left
+GAP = 200           # vertical gap between top and bottom pipes
+VEL = 5             # horizontal scroll speed (px/frame)
 
 font.init()
-STATE_FONT  = font.SysFont('comicsans', 50)
+STATE_FONT = font.SysFont("comicsans", 40)
+HUD_FONT = font.SysFont("comicsans", 24)
